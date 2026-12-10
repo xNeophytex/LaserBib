@@ -1,0 +1,17 @@
+{
+  "name": "laserbib",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LaserBib – lokale Bibliothek für Laserdateien mit Vorschau in Millimetern",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "lint:rust": "node scripts/lint-rust.mjs",
+    "icon": "tauri icon assets/icon.png -o src-tauri/icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "pdfjs-dist": "^4.10.38"
+  }
+}

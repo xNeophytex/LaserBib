@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="de" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LaserBib</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name" data-i18n="app.name">LaserBib</span>
+          <span class="brand-tag mono" data-i18n="app.tag">Werkstatt</span>
+        </div>
+        <div class="titlebar-actions">
+          <span class="build mono" title="Version">v0.1</span>
+          <button id="themeToggle" class="icon-btn" type="button" title="Design">
+            <span class="theme-icon">◐</span>
+          </button>
+          <span class="win-sep"></span>
+          <button class="win-btn" data-win="minimize" type="button" title="Minimieren">–</button>
+          <button class="win-btn" data-win="maximize" type="button" title="Maximieren">▢</button>
+          <button class="win-btn close" data-win="close" type="button" title="Schließen">✕</button>
+        </div>
+      </header>
+
+      <section class="commandbar">
+        <button id="folderBtn" class="folder-btn" type="button">
+          <span class="mono-label" data-i18n="folder.label">Ordner</span>
+          <span id="folderName" class="folder-name" data-i18n="folder.none">Kein Ordner verbunden</span>
+        </button>
+        <label class="search" for="searchInput">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            id="searchInput"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            data-i18n-placeholder="search.placeholder"
+            placeholder="Datei, Material, Notiz …"
+          />
+          <kbd class="mono">Strg F</kbd>
+        </label>
+        <div class="view-toggle" role="group" aria-label="Ansicht">
+          <button class="view-btn active" data-view="grid" type="button" title="Kacheln">
+            <span aria-hidden="true">▦</span>
+          </button>
+          <button class="view-btn" data-view="list" type="button" title="Zeilen">
+            <span aria-hidden="true">☰</span>
+          </button>
+        </div>
+        <button id="settingsBtn" class="icon-btn gear" type="button" title="Einstellungen">
+          <span aria-hidden="true">⚙</span>
+        </button>
+      </section>
+
+      <nav class="filterbar">
+        <div class="chips" id="collectionChips"></div>
+        <div class="filter-right">
+          <label class="select-wrap">
+            <span class="mono-label" data-i18n="filter.format">Format</span>
+            <select id="kindFilter">
+              <option value="all" data-i18n="filter.allFormats">Alle Formate</option>
+              <option value="svg">SVG</option>
+              <option value="dxf">DXF</option>
+              <option value="lbrn">LightBurn</option>
+              <option value="pdf">PDF / AI</option>
+              <option value="plt">PLT / HPGL</option>
+              <option value="gcode">G-Code</option>
+              <option value="raster" data-i18n="kind.raster">Rasterbild</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span class="mono-label" data-i18n="filter.material">Material</span>
+            <select id="materialFilter">
+              <option value="all" data-i18n="filter.allMaterials">Alle</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span class="mono-label" data-i18n="filter.sort">Sortierung</span>
+            <select id="sortSelect">
+              <option value="name" data-i18n="sort.name">Name</option>
+              <option value="date" data-i18n="sort.date">Neueste</option>
+              <option value="size" data-i18n="sort.size">Größe</option>
+              <option value="material" data-i18n="sort.material">Material</option>
+            </select>
+          </label>
+          <span id="countLabel" class="count mono">0</span>
+        </div>
+      </nav>
+
+      <main class="content" id="content">
+        <div id="grid" class="grid"></div>
+        <div id="empty" class="empty hidden">
+          <div class="empty-mark" aria-hidden="true"></div>
+          <h1 data-i18n="empty.title">Noch keine Dateien</h1>
+          <p data-i18n="empty.text">
+            Verbinde einen Ordner mit Laserdateien. Die Bibliothek liest ihn ein und zeigt jede Datei
+            als Datenblatt.
+          </p>
+          <button id="emptyAdd" class="primary-btn" type="button" data-i18n="folder.add">
+            Ordner hinzufügen
+          </button>
+        </div>
+      </main>
+
+      <footer class="statusbar">
+        <span id="statusText" data-i18n="status.ready">Bereit</span>
+        <span class="status-right">
+          <span id="scanInfo" class="mono"></span>
+          <span id="pathInfo" class="mono" title=""></span>
+        </span>
+      </footer>
+    </div>
+
+    <div id="scrim" class="scrim hidden"></div>
+
+    <aside id="drawer" class="drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-title">
+          <span class="mono-label" id="drawerKind">Datenblatt</span>
+          <strong id="drawerName">—</strong>
+        </div>
+        <div class="drawer-actions">
+          <button id="drawerPrint" class="icon-btn" type="button" title="Job-Sheet als PNG">▤</button>
+          <button id="drawerClose" class="icon-btn" type="button" title="Schließen">✕</button>
+        </div>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+
+    <div id="dropOverlay" class="drop-overlay hidden">
+      <div class="drop-box">
+        <span class="drop-mark" aria-hidden="true"></span>
+        <strong data-i18n="drop.title">Sofort-Vorschau</strong>
+        <span data-i18n="drop.text">Datei hier ablegen. Sie wird nur angesehen, nicht aufgenommen.</span>
+      </div>
+    </div>
+
+    <div id="settings" class="settings hidden" aria-hidden="true">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <div>
+            <span class="mono-label" data-i18n="settings.kicker">Einstellungen</span>
+            <h2 data-i18n="settings.title">Bibliothek einrichten</h2>
+          </div>
+          <button id="settingsClose" class="icon-btn" type="button">✕</button>
+        </div>
+        <div class="settings-body" id="settingsBody"></div>
+      </div>
+    </div>
+
+    <dialog id="dialog" class="dialog">
+      <form method="dialog" id="dialogForm">
+        <h3 id="dialogTitle">Eingabe</h3>
+        <p id="dialogText" class="dialog-text hidden"></p>
+        <input id="dialogInput" type="text" autocomplete="off" />
+        <div class="dialog-actions">
+          <button value="cancel" class="ghost-btn" type="submit" data-i18n="btn.cancel">Abbrechen</button>
+          <button value="ok" class="primary-btn" type="submit" data-i18n="btn.ok">Übernehmen</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
