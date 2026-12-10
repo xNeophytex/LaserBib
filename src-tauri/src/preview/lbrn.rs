@@ -1,25 +1,45 @@
 use super::{Preview, Scene};
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use std::collections::HashMap;
 use std::path::Path;
 
 type Xf = [f64; 6];
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Vert {
+    p: (f64, f64),
+    c0: Option<(f64, f64)>,
+    c1: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Prim {
+    kind: char,
+    from: usize,
+    to: usize,
+}
+
 #[derive(Debug, Default)]
 struct Shape {
     cut: i32,
+    kind: String,
+    base: Xf,
     xform: Xf,
-    verts: Vec<(f64, f64)>,
-    prims: Option<String>,
+    verts: Vec<Vert>,
+    prims: Vec<Prim>,
+    closed: Option<bool>,
     width: Option<f64>,
     height: Option<f64>,
+    vert_id: Option<i32>,
+    prim_id: Option<i32>,
 }
 
 fn identity() -> Xf {
     [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 }
 
-fn attr(event: &quick_xml::events::BytesStart, name: &str) -> Option<String> {
+fn attr(event: &BytesStart, name: &str) -> Option<String> {
     event
         .attributes()
         .flatten()
@@ -31,7 +51,7 @@ fn number(text: &str) -> Option<f64> {
     text.trim().trim_end_matches("mm").trim().parse().ok()
 }
 
-fn attr_number(event: &quick_xml::events::BytesStart, name: &str) -> Option<f64> {
+fn attr_number(event: &BytesStart, name: &str) -> Option<f64> {
     attr(event, name).and_then(|v| number(&v))
 }
 
@@ -76,6 +96,17 @@ fn parse_xform(text: &str) -> Option<Xf> {
     }
 }
 
+fn compose(parent: &Xf, child: &Xf) -> Xf {
+    [
+        parent[0] * child[0] + parent[2] * child[1],
+        parent[1] * child[0] + parent[3] * child[1],
+        parent[0] * child[2] + parent[2] * child[3],
+        parent[1] * child[2] + parent[3] * child[3],
+        parent[0] * child[4] + parent[2] * child[5] + parent[4],
+        parent[1] * child[4] + parent[3] * child[5] + parent[5],
+    ]
+}
+
 fn transform(matrix: &Xf, p: (f64, f64)) -> (f64, f64) {
     (
         matrix[0] * p.0 + matrix[2] * p.1 + matrix[4],
@@ -97,106 +128,283 @@ fn cubic(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) -> Vec<
         .collect()
 }
 
-fn prim_points(prims: &str, verts: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if verts.is_empty() {
-        return Vec::new();
-    }
-    let tokens: Vec<&str> = prims.split_whitespace().collect();
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    let mut current: Option<(f64, f64)> = None;
-    let mut i = 0;
-    while i < tokens.len() {
-        let command = tokens[i].to_uppercase();
+fn read_number(text: &str, start: usize) -> Option<(f64, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && (bytes[i] as char).is_whitespace() {
         i += 1;
-        let count = match command.as_str() {
-            "L" | "A" => 2,
-            "Q" => 3,
-            "C" | "B" => 4,
-            _ => 0,
-        };
-        if count == 0 {
-            continue;
-        }
-        if i + count > tokens.len() {
-            break;
-        }
-        let indices: Vec<usize> = tokens[i..i + count]
-            .iter()
-            .filter_map(|t| t.parse::<usize>().ok())
-            .collect();
-        i += count;
-        if indices.len() < count {
-            continue;
-        }
-        let get = |index: usize| verts.get(index).copied();
-        let start = get(indices[0]);
-        let Some(start_point) = start else { continue };
-
-        match command.as_str() {
-            "L" => {
-                if current != Some(start_point) {
-                    points.push(start_point);
-                }
-                let end = get(indices[1]).unwrap_or(start_point);
-                points.push(end);
-                current = Some(end);
-            }
-            "Q" => {
-                if current != Some(start_point) {
-                    points.push(start_point);
-                }
-                let cp = get(indices[1]).unwrap_or(start_point);
-                let end = get(indices[2]).unwrap_or(start_point);
-                for step in 1..=10 {
-                    let t = step as f64 / 10.0;
-                    let u = 1.0 - t;
-                    points.push((
-                        u * u * start_point.0 + 2.0 * u * t * cp.0 + t * t * end.0,
-                        u * u * start_point.1 + 2.0 * u * t * cp.1 + t * t * end.1,
-                    ));
-                }
-                current = Some(end);
-            }
-            "C" | "B" => {
-                if current != Some(start_point) {
-                    points.push(start_point);
-                }
-                let p1 = get(indices[1]).unwrap_or(start_point);
-                let p2 = get(indices[2]).unwrap_or(start_point);
-                let end = get(indices[3]).unwrap_or(start_point);
-                points.extend(cubic(start_point, p1, p2, end));
-                current = Some(end);
-            }
-            _ => {
-                if current != Some(start_point) {
-                    points.push(start_point);
-                }
-                let end = get(indices[1]).unwrap_or(start_point);
-                points.push(end);
-                current = Some(end);
-            }
+    }
+    let begin = i;
+    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
+        i += 1;
+    }
+    let mut seen_digit = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+        seen_digit = true;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            seen_digit = true;
         }
     }
-    points
+    if !seen_digit {
+        return None;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'-' || bytes[j] == b'+') {
+            j += 1;
+        }
+        let digits = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > digits {
+            i = j;
+        }
+    }
+    text[begin..i].parse::<f64>().ok().map(|value| (value, i))
 }
 
-fn shape_points(shape: &Shape) -> Vec<(f64, f64)> {
-    let from_prims = shape
-        .prims
-        .as_deref()
-        .map(|prims| prim_points(prims, &shape.verts))
-        .unwrap_or_default();
-    let raw = if from_prims.len() >= 2 {
-        from_prims
-    } else if !shape.verts.is_empty() {
-        shape.verts.clone()
-    } else if let (Some(w), Some(h)) = (shape.width, shape.height) {
-        vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)]
-    } else {
-        Vec::new()
+fn parse_vertlist(text: &str) -> Vec<Vert> {
+    let bytes = text.as_bytes();
+    let mut verts = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'V' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let Some((x, next)) = read_number(text, i) else {
+            break;
+        };
+        i = next;
+        let Some((y, next)) = read_number(text, i) else {
+            break;
+        };
+        i = next;
+        let mut vert = Vert {
+            p: (x, y),
+            ..Default::default()
+        };
+        let (mut c0x, mut c0y, mut c1x, mut c1y) = (None, None, None, None);
+        loop {
+            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let rest = &text[i..];
+            let target = if rest.starts_with("c0x") {
+                i += 3;
+                &mut c0x
+            } else if rest.starts_with("c0y") {
+                i += 3;
+                &mut c0y
+            } else if rest.starts_with("c1x") {
+                i += 3;
+                &mut c1x
+            } else if rest.starts_with("c1y") {
+                i += 3;
+                &mut c1y
+            } else {
+                break;
+            };
+            let Some((value, next)) = read_number(text, i) else {
+                break;
+            };
+            i = next;
+            *target = Some(value);
+        }
+        if let (Some(x0), Some(y0)) = (c0x, c0y) {
+            vert.c0 = Some((x0, y0));
+        }
+        if let (Some(x1), Some(y1)) = (c1x, c1y) {
+            vert.c1 = Some((x1, y1));
+        }
+        verts.push(vert);
+    }
+    verts
+}
+
+fn parse_primlist(text: &str, closed: &mut Option<bool>) -> Vec<Prim> {
+    let bytes = text.as_bytes();
+    let mut prims = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let current = bytes[i];
+        if !current.is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let rest = &text[i..];
+        if rest.starts_with("LineClosed") {
+            *closed = Some(true);
+            i += "LineClosed".len();
+            continue;
+        }
+        if rest.starts_with("LineOpen") {
+            *closed = Some(false);
+            i += "LineOpen".len();
+            continue;
+        }
+        let kind = current.to_ascii_uppercase() as char;
+        i += 1;
+        if !matches!(kind, 'L' | 'B' | 'Q' | 'A') {
+            continue;
+        }
+        let Some((from, next)) = read_number(text, i) else {
+            continue;
+        };
+        i = next;
+        let Some((to, next)) = read_number(text, i) else {
+            continue;
+        };
+        i = next;
+        if from < 0.0 || to < 0.0 {
+            continue;
+        }
+        prims.push(Prim {
+            kind,
+            from: from as usize,
+            to: to as usize,
+        });
+    }
+    prims
+}
+
+fn vert_from(event: &BytesStart) -> Option<Vert> {
+    let x = attr_number(event, "vx").or_else(|| attr_number(event, "x"))?;
+    let y = attr_number(event, "vy").or_else(|| attr_number(event, "y"))?;
+    let mut vert = Vert {
+        p: (x, y),
+        ..Default::default()
     };
-    raw.into_iter()
-        .map(|p| transform(&shape.xform, p))
+    if let (Some(x0), Some(y0)) = (attr_number(event, "c0x"), attr_number(event, "c0y")) {
+        vert.c0 = Some((x0, y0));
+    }
+    if let (Some(x1), Some(y1)) = (attr_number(event, "c1x"), attr_number(event, "c1y")) {
+        vert.c1 = Some((x1, y1));
+    }
+    Some(vert)
+}
+
+fn prim_from(event: &BytesStart) -> Option<Prim> {
+    let kind = attr(event, "T")
+        .or_else(|| attr(event, "type"))
+        .and_then(|value| value.trim().chars().next())
+        .map(|c| c.to_ascii_uppercase())?;
+    let from = attr_number(event, "p0").or_else(|| attr_number(event, "v0"))?;
+    let to = attr_number(event, "p1").or_else(|| attr_number(event, "v1"))?;
+    if from < 0.0 || to < 0.0 {
+        return None;
+    }
+    Some(Prim {
+        kind,
+        from: from as usize,
+        to: to as usize,
+    })
+}
+
+fn start_shape(event: &BytesStart, parent: Option<&Xf>) -> Shape {
+    let own = attr(event, "XForm").and_then(|v| parse_xform(&v));
+    let base = parent.copied().unwrap_or_else(identity);
+    let xform = own.as_ref().map(|m| compose(&base, m)).unwrap_or(base);
+    let width = attr_number(event, "W").or_else(|| {
+        attr_number(event, "Rx").map(|rx| rx * 2.0)
+    });
+    let height = attr_number(event, "H").or_else(|| {
+        attr_number(event, "Ry").map(|ry| ry * 2.0)
+    });
+    Shape {
+        cut: attr_number(event, "CutIndex")
+            .or_else(|| attr_number(event, "cutIndex"))
+            .unwrap_or(0.0) as i32,
+        kind: attr(event, "Type").or_else(|| attr(event, "type")).unwrap_or_default(),
+        base,
+        xform,
+        verts: Vec::new(),
+        prims: Vec::new(),
+        closed: None,
+        width,
+        height,
+        vert_id: attr_number(event, "VertID").map(|v| v as i32),
+        prim_id: attr_number(event, "PrimID").map(|v| v as i32),
+    }
+}
+
+fn shape_segments(shape: &Shape) -> Vec<Vec<(f64, f64)>> {
+    let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
+
+    if !shape.prims.is_empty() {
+        let mut current: Vec<(f64, f64)> = Vec::new();
+        let mut last: Option<usize> = None;
+        for prim in &shape.prims {
+            let (Some(a), Some(b)) = (shape.verts.get(prim.from), shape.verts.get(prim.to)) else {
+                continue;
+            };
+            if last != Some(prim.from) {
+                if current.len() >= 2 {
+                    segments.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+                current.push(a.p);
+            }
+            match prim.kind {
+                'B' => {
+                    let c0 = a.c0.unwrap_or(a.p);
+                    let c1 = b.c1.unwrap_or(b.p);
+                    current.extend(cubic(a.p, c0, c1, b.p));
+                }
+                _ => current.push(b.p),
+            }
+            last = Some(prim.to);
+        }
+        if current.len() >= 2 {
+            segments.push(current);
+        }
+    }
+
+    if segments.is_empty() && !shape.verts.is_empty() {
+        let mut points: Vec<(f64, f64)> = shape.verts.iter().map(|vert| vert.p).collect();
+        if shape.closed == Some(true) && points.len() > 2 {
+            points.push(points[0]);
+        }
+        segments.push(points);
+    }
+
+    if segments.is_empty() {
+        if let (Some(w), Some(h)) = (shape.width, shape.height) {
+            if shape.kind.eq_ignore_ascii_case("ellipse") {
+                let steps = 64;
+                let points = (0..=steps)
+                    .map(|i| {
+                        let angle = i as f64 / steps as f64 * std::f64::consts::TAU;
+                        (w / 2.0 * angle.cos(), h / 2.0 * angle.sin())
+                    })
+                    .collect();
+                segments.push(points);
+            } else if shape.kind.eq_ignore_ascii_case("rect") || shape.kind.is_empty() {
+                segments.push(vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)]);
+            }
+        }
+    }
+
+    segments
+        .into_iter()
+        .map(|points| {
+            points
+                .into_iter()
+                .map(|p| transform(&shape.xform, p))
+                .collect()
+        })
+        .filter(|points: &Vec<(f64, f64)>| points.len() >= 2)
         .collect()
 }
 
@@ -214,8 +422,10 @@ pub fn render(path: &Path) -> Result<Preview, String> {
 
     let mut settings: Vec<super::LayerInfo> = Vec::new();
     let mut current_cut: Option<super::LayerInfo> = None;
-    let mut shapes: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
-    let mut current: Option<Shape> = None;
+    let mut stack: Vec<Shape> = Vec::new();
+    let mut paths: Vec<(i32, Vec<(f64, f64)>)> = Vec::new();
+    let mut vert_library: HashMap<i32, Vec<Vert>> = HashMap::new();
+    let mut prim_library: HashMap<i32, Vec<Prim>> = HashMap::new();
     let mut notes = String::new();
     let mut thumbnail: Option<String> = None;
 
@@ -241,44 +451,38 @@ pub fn render(path: &Path) -> Result<Preview, String> {
                             apply_cut_child(info, &name, attr(&event, "Value"));
                         }
                     }
-                    b"Shape" => {
-                        let cut = attr_number(&event, "CutIndex")
-                            .or_else(|| attr_number(&event, "cutIndex"))
-                            .unwrap_or(0.0) as i32;
-                        let mut xform = identity();
-                        if let Some(parsed) = attr(&event, "XForm").and_then(|v| parse_xform(&v)) {
-                            xform = parsed;
-                        }
-                        current = Some(Shape {
-                            cut,
-                            xform,
-                            verts: Vec::new(),
-                            prims: None,
-                            width: attr_number(&event, "W")
-                                .or_else(|| attr_number(&event, "Width")),
-                            height: attr_number(&event, "H")
-                                .or_else(|| attr_number(&event, "Height")),
-                        });
+                    b"Shape" | b"BackupPath" => {
+                        let parent = stack.last().map(|shape| shape.xform);
+                        stack.push(start_shape(&event, parent.as_ref()));
                     }
-                    b"Vert" => {
-                        if let Some(shape) = current.as_mut() {
-                            let x = attr_number(&event, "x").unwrap_or(0.0);
-                            let y = attr_number(&event, "y").unwrap_or(0.0);
-                            shape.verts.push((x, y));
+                    b"Vert" | b"V" => {
+                        if let Some(shape) = stack.last_mut() {
+                            if let Some(vert) = vert_from(&event) {
+                                shape.verts.push(vert);
+                            }
+                        }
+                    }
+                    b"P" => {
+                        if let Some(shape) = stack.last_mut() {
+                            if let Some(prim) = prim_from(&event) {
+                                shape.prims.push(prim);
+                            }
                         }
                     }
                     b"XForm" => {
-                        if let Some(shape) = current.as_mut() {
-                            let mut matrix = shape.xform;
+                        if let Some(shape) = stack.last_mut() {
+                            let mut matrix = identity();
                             let mut any = false;
-                            for (key, index) in [("a", 0), ("b", 1), ("c", 2), ("d", 3), ("e", 4), ("f", 5)] {
+                            for (key, index) in
+                                [("a", 0), ("b", 1), ("c", 2), ("d", 3), ("e", 4), ("f", 5)]
+                            {
                                 if let Some(value) = attr_number(&event, key) {
                                     matrix[index] = value;
                                     any = true;
                                 }
                             }
                             if any {
-                                shape.xform = matrix;
+                                shape.xform = compose(&shape.base, &matrix);
                             }
                         }
                     }
@@ -289,7 +493,6 @@ pub fn render(path: &Path) -> Result<Preview, String> {
                     }
                     _ => {}
                 }
-
             }
             Ok(Event::Empty(event)) => {
                 let name = event.local_name();
@@ -304,16 +507,31 @@ pub fn render(path: &Path) -> Result<Preview, String> {
                         info.passes = attr_number(&event, "numPasses").map(|p| p as u32);
                         settings.push(info);
                     }
-                    b"Vert" => {
-                        if let Some(shape) = current.as_mut() {
-                            let x = attr_number(&event, "x").unwrap_or(0.0);
-                            let y = attr_number(&event, "y").unwrap_or(0.0);
-                            shape.verts.push((x, y));
+                    b"Vert" | b"V" => {
+                        if let Some(shape) = stack.last_mut() {
+                            if let Some(vert) = vert_from(&event) {
+                                shape.verts.push(vert);
+                            }
+                        }
+                    }
+                    b"P" => {
+                        if let Some(shape) = stack.last_mut() {
+                            if let Some(prim) = prim_from(&event) {
+                                shape.prims.push(prim);
+                            }
                         }
                     }
                     b"Thumbnail" => {
                         if let Some(data) = attr(&event, "Data") {
                             thumbnail = Some(data);
+                        }
+                    }
+                    b"Notes" => {
+                        if let Some(text) = attr(&event, "Value") {
+                            if notes.len() < 4000 {
+                                notes.push_str(text.trim());
+                                notes.push('\n');
+                            }
                         }
                     }
                     b"index" | b"name" | b"speed" | b"maxPower" | b"minPower"
@@ -337,17 +555,23 @@ pub fn render(path: &Path) -> Result<Preview, String> {
                 let name = event.local_name().as_ref().to_vec();
                 match name.as_slice() {
                     b"XForm" => {
-                        if let Some(shape) = current.as_mut() {
+                        if let Some(shape) = stack.last_mut() {
                             if let Some(matrix) = parse_xform(&buffer) {
-                                shape.xform = matrix;
+                                shape.xform = compose(&shape.base, &matrix);
                             }
                         }
                     }
+                    b"VertList" => {
+                        if let Some(shape) = stack.last_mut() {
+                            shape.verts.extend(parse_vertlist(&buffer));
+                        }
+                    }
                     b"PrimList" => {
-                        if let Some(shape) = current.as_mut() {
-                            if !buffer.trim().is_empty() {
-                                shape.prims = Some(buffer.clone());
-                            }
+                        if let Some(shape) = stack.last_mut() {
+                            let mut closed = shape.closed;
+                            let prims = parse_primlist(&buffer, &mut closed);
+                            shape.closed = closed;
+                            shape.prims.extend(prims);
                         }
                     }
                     b"Notes" => {
@@ -366,11 +590,30 @@ pub fn render(path: &Path) -> Result<Preview, String> {
                             thumbnail = Some(buffer.trim().to_string());
                         }
                     }
-                    b"Shape" => {
-                        if let Some(shape) = current.take() {
-                            let points = shape_points(&shape);
-                            if points.len() >= 2 {
-                                shapes.push((shape.cut.max(0) as usize, points));
+                    b"Shape" | b"BackupPath" => {
+                        if let Some(mut shape) = stack.pop() {
+                            if shape.verts.is_empty() {
+                                if let Some(id) = shape.vert_id {
+                                    if let Some(stored) = vert_library.get(&id) {
+                                        shape.verts = stored.clone();
+                                    }
+                                }
+                            }
+                            if shape.prims.is_empty() {
+                                if let Some(id) = shape.prim_id {
+                                    if let Some(stored) = prim_library.get(&id) {
+                                        shape.prims = stored.clone();
+                                    }
+                                }
+                            }
+                            if let (Some(id), false) = (shape.vert_id, shape.verts.is_empty()) {
+                                vert_library.entry(id).or_insert_with(|| shape.verts.clone());
+                            }
+                            if let (Some(id), false) = (shape.prim_id, shape.prims.is_empty()) {
+                                prim_library.entry(id).or_insert_with(|| shape.prims.clone());
+                            }
+                            for points in shape_segments(&shape) {
+                                paths.push((shape.cut.max(0), points));
                             }
                         }
                     }
@@ -392,12 +635,11 @@ pub fn render(path: &Path) -> Result<Preview, String> {
         scene.layers[layer].passes = info.passes;
         scene.layers[layer].interval = info.interval;
     }
-    for (cut, points) in shapes {
-        let index = cut as i32;
-        if !scene.layers.iter().any(|l| l.index == index) {
-            scene.layer(index, &format!("Lage {index}"));
+    for (cut, points) in paths {
+        if !scene.layers.iter().any(|l| l.index == cut) {
+            scene.layer(cut, &format!("Lage {cut}"));
         }
-        let layer = scene.layer(index, &format!("Lage {index}"));
+        let layer = scene.layer(cut, &format!("Lage {cut}"));
         scene.add(layer, points);
     }
 
